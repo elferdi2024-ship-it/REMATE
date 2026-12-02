@@ -153,7 +153,8 @@ export function enrichProductoWithExclusivePack(producto: Producto): Producto {
 }
 
 export function resolveExclusivePacksFromCatalog(
-  productos: Producto[]
+  productos: Producto[],
+  allowFallback: boolean = true
 ): ResolvedExclusivePack[] {
   const resolved: ResolvedExclusivePack[] = [];
 
@@ -169,7 +170,7 @@ export function resolveExclusivePacksFromCatalog(
         pack,
         producto: enrichProductoWithExclusivePack(matched),
       });
-    } else {
+    } else if (allowFallback) {
       resolved.push({
         pack,
         producto: {

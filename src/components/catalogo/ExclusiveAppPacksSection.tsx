@@ -19,6 +19,7 @@ interface ExclusiveAppPacksSectionProps {
   onAdd: (producto: Producto, e?: React.MouseEvent) => void;
   onQtyChange: (codigo: string, qty: number) => void;
   onQuickView: (producto: Producto) => void;
+  allowFallback?: boolean;
 }
 
 const DESKTOP_PREVIEW_LIMIT = 3;
@@ -260,10 +261,11 @@ export default function ExclusiveAppPacksSection({
   onAdd,
   onQtyChange,
   onQuickView,
+  allowFallback = true,
 }: ExclusiveAppPacksSectionProps) {
   const resolvedPacks = useMemo(
-    () => resolveExclusivePacksFromCatalog(productos),
-    [productos]
+    () => resolveExclusivePacksFromCatalog(productos, allowFallback),
+    [productos, allowFallback]
   );
 
   if (resolvedPacks.length === 0) return null;

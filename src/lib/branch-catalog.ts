@@ -16,6 +16,7 @@ const catMap: Record<string, string> =
     (categoriaMapping as unknown as Record<string, string>));
 
 const VALID_CATEGORIAS = new Set<string>(CATEGORIAS);
+const BRANCH_SUMMARY_DOC_ID = "_resumen";
 
 export type CatalogItemsMap = Record<string, Producto>;
 
@@ -31,6 +32,7 @@ export interface BranchCatalogSummary {
 export interface LoadedCatalogResult {
   productos: Producto[];
   source: "branch" | "global" | "json";
+  isManualCatalog?: boolean;
 }
 
 function normalizeCatalogItem(item: unknown, fallbackKey?: string): Producto | null {
@@ -140,9 +142,18 @@ export async function loadBranchCatalog(
         const rawEntries = Object.values(rawItems);
 
         if (rawEntries.length > 0 || branchData.strictEmpty === true) {
+          const isManual =
+            Boolean(branchData.isManualCatalog) ||
+            branchData.source === "manual_import" ||
+            branchData.strictEmpty === true;
+
           const branchItems = Object.entries(rawItems)
             .map(([key, val]) => normalizeCatalogItem(val, key))
             .filter((item): item is Producto => item !== null);
+
+          if (branchItems.length === 0 && branchData.strictEmpty === true) {
+            return { productos: [], source: "branch", isManualCatalog: isManual };
+          }
 
           // Recordar qué packs exclusivos existen en la sucursal (incl. si fueron ocultados manualmente)
           const branchPackIds = new Set<string>();
@@ -157,11 +168,13 @@ export async function loadBranchCatalog(
               enrichProductoWithExclusivePack(resolveProductCategory(item, true))
             );
 
-          // Si falta alguno de los packs exclusivos de la app en esta sucursal,
-          // traerlo desde el catálogo global `catalogo_activo/productos` (con su imagen y precio reales).
-          const missingExclusivePacks = EXCLUSIVE_APP_PACKS.filter(
-            (pack) => !branchPackIds.has(pack.id)
-          );
+          // Solo inyectar packs exclusivos del global cuando el catálogo proviene de clonado base o legado,
+          // respetando listados cargados manualmente por el administrador.
+          const allowGlobalPackMerge = !isManual;
+
+          const missingExclusivePacks = allowGlobalPackMerge
+            ? EXCLUSIVE_APP_PACKS.filter((pack) => !branchPackIds.has(pack.id))
+            : [];
 
           if (missingExclusivePacks.length > 0) {
             try {
@@ -187,7 +200,7 @@ export async function loadBranchCatalog(
           }
 
           if (activeItems.length > 0 || branchData.strictEmpty === true) {
-            return { productos: activeItems, source: "branch" };
+            return { productos: activeItems, source: "branch", isManualCatalog: isManual };
           }
         }
       }
@@ -209,6 +222,7 @@ export async function loadBranchCatalogForAdmin(sucursalId: string): Promise<{
   items: CatalogItemsMap;
   updatedAt?: string;
   strictEmpty?: boolean;
+  isManualCatalog?: boolean;
 }> {
   if (!db) {
     return { hasCustomCatalog: false, items: {} };
@@ -221,9 +235,9 @@ export async function loadBranchCatalogForAdmin(sucursalId: string): Promise<{
   const rawItems = (data.items || {}) as Record<string, unknown>;
   const clean: CatalogItemsMap = {};
   for (const [key, val] of Object.entries(rawItems)) {
-    if (isValidCatalogItem(val)) {
-      const code = val.codigo.trim() || key;
-      clean[code] = { ...val, codigo: code };
+    const normalized = normalizeCatalogItem(val, key);
+    if (normalized) {
+      clean[normalized.codigo] = normalized;
     }
   }
   return {
@@ -231,7 +245,56 @@ export async function loadBranchCatalogForAdmin(sucursalId: string): Promise<{
     items: clean,
     updatedAt: data.updatedAt || data.clonedAt,
     strictEmpty: Boolean(data.strictEmpty),
+    isManualCatalog:
+      Boolean(data.isManualCatalog) ||
+      data.source === "manual_import" ||
+      Boolean(data.strictEmpty),
   };
+}
+
+function computeSummaryFromMap(
+  sucursalId: string,
+  items: Record<string, unknown>,
+  updatedAt?: string
+): BranchCatalogSummary {
+  const vals = Object.entries(items)
+    .map(([key, val]) => normalizeCatalogItem(val, key))
+    .filter((item): item is Producto => item !== null);
+  const activeCount = vals.filter((p) => !p.deshabilitado && p.precio > 0).length;
+  return {
+    sucursalId,
+    hasCustomCatalog: true,
+    totalCount: vals.length,
+    activeCount,
+    hiddenCount: vals.length - activeCount,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+async function syncBranchSummaryDoc(
+  sucursalId: string,
+  summary: BranchCatalogSummary,
+  baseCounts?: { baseActiveCount: number; baseTotalCount: number }
+): Promise<void> {
+  if (!db) return;
+  try {
+    await setDoc(
+      doc(db, "sucursales_catalogos", BRANCH_SUMMARY_DOC_ID),
+      {
+        branches: { [sucursalId]: summary },
+        ...(baseCounts
+          ? {
+              baseActiveCount: baseCounts.baseActiveCount,
+              baseTotalCount: baseCounts.baseTotalCount,
+            }
+          : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("No se pudo actualizar resumen de sucursales:", err);
+  }
 }
 
 /**
@@ -240,39 +303,93 @@ export async function loadBranchCatalogForAdmin(sucursalId: string): Promise<{
 export async function saveBranchCatalog(
   sucursalId: string,
   items: CatalogItemsMap,
-  extra?: { strictEmpty?: boolean; source?: string }
+  extra?: { strictEmpty?: boolean; source?: string; isManualCatalog?: boolean }
 ): Promise<void> {
   if (!db) throw new Error("Firestore no inicializado");
 
   // Sanitizar valores undefined (Firestore no acepta undefined en objetos)
   const sanitized: Record<string, Record<string, unknown>> = {};
+  let activeProductos = 0;
   for (const [codigo, prod] of Object.entries(items)) {
+    const cleanPrice = Number(prod.precio) || 0;
+    const isDisabled = Boolean(prod.deshabilitado);
+    if (!isDisabled && cleanPrice > 0) activeProductos++;
+
     const entry: Record<string, unknown> = {
       codigo: prod.codigo,
       nombre: prod.nombre,
-      precio: Number(prod.precio) || 0,
+      precio: cleanPrice,
       categoria: prod.categoria || "OTROS",
     };
     if (prod.imagen) entry.imagen = prod.imagen;
     if (prod.marca) entry.marca = prod.marca;
     if (prod.contenido) entry.contenido = prod.contenido;
-    if (prod.deshabilitado !== undefined) entry.deshabilitado = Boolean(prod.deshabilitado);
+    if (prod.deshabilitado !== undefined) entry.deshabilitado = isDisabled;
     if (prod.destacado !== undefined) entry.destacado = Boolean(prod.destacado);
-    if (prod.precioAnterior !== undefined) entry.precioAnterior = Number(prod.precioAnterior);
+    if (prod.exclusivoApp !== undefined) entry.exclusivoApp = Boolean(prod.exclusivoApp);
+    if (prod.precioAnterior !== undefined && Number.isFinite(Number(prod.precioAnterior))) {
+      entry.precioAnterior = Number(prod.precioAnterior);
+    }
     if (prod.escalaPrecios && prod.escalaPrecios.length > 0) {
-      entry.escalaPrecios = prod.escalaPrecios;
+      entry.escalaPrecios = prod.escalaPrecios.map((tier) => ({
+        minCantidad: Number(tier.minCantidad) || 0,
+        precioUnitario: Number(tier.precioUnitario) || 0,
+        ...(tier.etiqueta ? { etiqueta: tier.etiqueta } : {}),
+      }));
     }
     sanitized[codigo] = entry;
   }
 
   const totalProductos = Object.keys(sanitized).length;
+  const updatedAt = new Date().toISOString();
+  const resolvedStrictEmpty = extra?.strictEmpty ?? totalProductos === 0;
+  const resolvedIsManual =
+    extra?.isManualCatalog ??
+    (extra?.source === "manual_import" ||
+      extra?.source === "xlsx_upload" ||
+      extra?.source === "manual_product" ||
+      resolvedStrictEmpty);
   await setDoc(doc(db, "sucursales_catalogos", sucursalId), {
     items: sanitized,
     totalProductos,
-    updatedAt: new Date().toISOString(),
-    strictEmpty: extra?.strictEmpty ?? totalProductos === 0,
+    activeProductos,
+    updatedAt,
+    strictEmpty: resolvedStrictEmpty,
+    isManualCatalog: resolvedIsManual,
     ...(extra?.source ? { source: extra.source } : {}),
   });
+
+  await syncBranchSummaryDoc(sucursalId, {
+    sucursalId,
+    hasCustomCatalog: true,
+    totalCount: totalProductos,
+    activeCount: activeProductos,
+    hiddenCount: Math.max(0, totalProductos - activeProductos),
+    updatedAt,
+  });
+}
+
+/**
+ * Actualiza los conteos del catálogo base maestro dentro de `sucursales_catalogos/_resumen`.
+ */
+export async function syncGlobalBaseSummary(
+  baseActiveCount: number,
+  baseTotalCount: number
+): Promise<void> {
+  if (!db) return;
+  try {
+    await setDoc(
+      doc(db, "sucursales_catalogos", BRANCH_SUMMARY_DOC_ID),
+      {
+        baseActiveCount,
+        baseTotalCount,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("No se pudo actualizar conteo base en _resumen:", err);
+  }
 }
 
 /**
@@ -281,63 +398,119 @@ export async function saveBranchCatalog(
 export async function resetBranchCatalogToGlobal(sucursalId: string): Promise<void> {
   if (!db) throw new Error("Firestore no inicializado");
   await deleteDoc(doc(db, "sucursales_catalogos", sucursalId));
+  await syncBranchSummaryDoc(sucursalId, {
+    sucursalId,
+    hasCustomCatalog: false,
+    totalCount: 0,
+    activeCount: 0,
+    hiddenCount: 0,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 /**
  * Obtiene resumen del estado de los catálogos de las 6 sucursales + el catálogo base.
+ * Usa `sucursales_catalogos/_resumen` para evitar descargar todos los catálogos completos en cada visita.
  */
-export async function getAllBranchesCatalogSummary(): Promise<{
+export async function getAllBranchesCatalogSummary(options?: {
+  syncSummaryForAdmin?: boolean;
+}): Promise<{
   baseActiveCount: number;
   baseTotalCount: number;
   branches: Record<string, BranchCatalogSummary>;
 }> {
+  let cachedSummaryMap: Record<string, BranchCatalogSummary> = {};
   let baseActiveCount = 0;
   let baseTotalCount = 0;
-  try {
-    const { items } = await loadBaseCatalogMap();
-    const vals = Object.values(items);
-    baseTotalCount = vals.length;
-    baseActiveCount = vals.filter((p) => !p.deshabilitado && p.precio > 0).length;
-  } catch (err) {
-    console.warn("No se pudo obtener conteo base:", err);
+  let hasBaseCountsFromMeta = false;
+
+  if (db) {
+    try {
+      const metaSnap = await getDoc(doc(db, "sucursales_catalogos", BRANCH_SUMMARY_DOC_ID));
+      if (metaSnap.exists()) {
+        const metaData = metaSnap.data() as {
+          branches?: Record<string, BranchCatalogSummary>;
+          baseActiveCount?: number;
+          baseTotalCount?: number;
+        };
+        if (metaData.branches && typeof metaData.branches === "object") {
+          cachedSummaryMap = metaData.branches;
+        }
+        if (
+          typeof metaData.baseActiveCount === "number" &&
+          typeof metaData.baseTotalCount === "number" &&
+          metaData.baseTotalCount > 0
+        ) {
+          baseActiveCount = metaData.baseActiveCount;
+          baseTotalCount = metaData.baseTotalCount;
+          hasBaseCountsFromMeta = true;
+        }
+      }
+    } catch (err) {
+      console.warn("No se pudo leer _resumen de sucursales:", err);
+    }
   }
 
   const branches: Record<string, BranchCatalogSummary> = {};
 
-  await Promise.all(
-    SUCURSALES.map(async (s) => {
-      if (!db) {
-        branches[s.id] = {
-          sucursalId: s.id,
-          hasCustomCatalog: false,
-          totalCount: baseTotalCount,
-          activeCount: baseActiveCount,
-          hiddenCount: Math.max(0, baseTotalCount - baseActiveCount),
-        };
-        return;
-      }
-      try {
-        const snap = await getDoc(doc(db, "sucursales_catalogos", s.id));
-        if (snap.exists()) {
-          const data = snap.data();
-          const vals = Object.values((data.items || {}) as Record<string, unknown>).filter(
-            isValidCatalogItem
-          );
-          const activeCount = vals.filter((p) => !p.deshabilitado && p.precio > 0).length;
-          branches[s.id] = {
-            sucursalId: s.id,
-            hasCustomCatalog: true,
-            totalCount: vals.length,
-            activeCount,
-            hiddenCount: vals.length - activeCount,
-            updatedAt: data.updatedAt || data.clonedAt,
-          };
-          return;
-        }
-      } catch (err) {
-        console.warn(`Error leyendo resumen sucursal ${s.id}:`, err);
-      }
+  for (const s of SUCURSALES) {
+    const cached = cachedSummaryMap[s.id];
+    if (cached && cached.hasCustomCatalog) {
+      branches[s.id] = cached;
+    }
+  }
 
+  // Solo consultar documentos individuales que aún no figuren en _resumen
+  const toCheckDocs = SUCURSALES.filter((s) => !cachedSummaryMap[s.id]);
+  const discoveredCustom: Record<string, BranchCatalogSummary> = {};
+
+  if (db && toCheckDocs.length > 0) {
+    await Promise.all(
+      toCheckDocs.map(async (s) => {
+        try {
+          const snap = await getDoc(doc(db, "sucursales_catalogos", s.id));
+          if (snap.exists()) {
+            const data = snap.data();
+            const updatedAt = data.updatedAt || data.clonedAt;
+            const summary =
+              typeof data.totalProductos === "number" && typeof data.activeProductos === "number"
+                ? {
+                    sucursalId: s.id,
+                    hasCustomCatalog: true,
+                    totalCount: data.totalProductos,
+                    activeCount: data.activeProductos,
+                    hiddenCount: Math.max(0, data.totalProductos - data.activeProductos),
+                    ...(updatedAt ? { updatedAt } : {}),
+                  }
+                : computeSummaryFromMap(
+                    s.id,
+                    (data.items || {}) as Record<string, unknown>,
+                    updatedAt
+                  );
+            branches[s.id] = summary;
+            discoveredCustom[s.id] = summary;
+          }
+        } catch (err) {
+          console.warn(`Error leyendo resumen sucursal ${s.id}:`, err);
+        }
+      })
+    );
+  }
+
+  const needsBaseCounts = SUCURSALES.some((s) => !branches[s.id]?.hasCustomCatalog);
+  if (needsBaseCounts && !hasBaseCountsFromMeta) {
+    try {
+      const { items } = await loadBaseCatalogMap();
+      const vals = Object.values(items);
+      baseTotalCount = vals.length;
+      baseActiveCount = vals.filter((p) => !p.deshabilitado && p.precio > 0).length;
+    } catch (err) {
+      console.warn("No se pudo obtener conteo base:", err);
+    }
+  }
+
+  for (const s of SUCURSALES) {
+    if (!branches[s.id]) {
       branches[s.id] = {
         sucursalId: s.id,
         hasCustomCatalog: false,
@@ -345,8 +518,20 @@ export async function getAllBranchesCatalogSummary(): Promise<{
         activeCount: baseActiveCount,
         hiddenCount: Math.max(0, baseTotalCount - baseActiveCount),
       };
-    })
-  );
+    }
+  }
+
+  if (db && options?.syncSummaryForAdmin && (Object.keys(discoveredCustom).length > 0 || (baseTotalCount > 0 && !hasBaseCountsFromMeta))) {
+    setDoc(
+      doc(db, "sucursales_catalogos", BRANCH_SUMMARY_DOC_ID),
+      {
+        ...(Object.keys(discoveredCustom).length > 0 ? { branches: discoveredCustom } : {}),
+        ...(baseTotalCount > 0 ? { baseActiveCount, baseTotalCount } : {}),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => {});
+  }
 
   return { baseActiveCount, baseTotalCount, branches };
 }
@@ -361,7 +546,9 @@ export async function initAllBranchesFromBase(
   if (!db) throw new Error("Firestore no inicializado");
 
   const { items: baseItems } = await loadBaseCatalogMap();
-  const totalProducts = Object.keys(baseItems).length;
+  const baseVals = Object.values(baseItems);
+  const totalProducts = baseVals.length;
+  const baseActiveCount = baseVals.filter((p) => !p.deshabilitado && p.precio > 0).length;
   if (totalProducts === 0) {
     throw new Error("El catálogo base está vacío; no hay productos para clonar.");
   }
@@ -384,6 +571,12 @@ export async function initAllBranchesFromBase(
     });
     initialized.push(s.id);
   }
+
+  await setDoc(
+    doc(db, "sucursales_catalogos", BRANCH_SUMMARY_DOC_ID),
+    { baseActiveCount, baseTotalCount: totalProducts, updatedAt: new Date().toISOString() },
+    { merge: true }
+  ).catch(() => {});
 
   return { initialized, skipped, totalProducts };
 }

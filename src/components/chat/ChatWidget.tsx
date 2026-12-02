@@ -29,6 +29,7 @@ interface MessageItem {
 
 interface ChatWidgetProps {
   catalog?: Producto[];
+  sucursalId?: string | null;
   onOpenCart?: () => void;
 }
 
@@ -108,7 +109,7 @@ function ElRemateChatIcon({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-export default function ChatWidget({ catalog = [], onOpenCart }: ChatWidgetProps) {
+export default function ChatWidget({ catalog = [], sucursalId = null, onOpenCart }: ChatWidgetProps) {
   const { items, total, setItemQty } = useCart();
   const toast = useToast();
 
@@ -457,6 +458,7 @@ export default function ChatWidget({ catalog = [], onOpenCart }: ChatWidgetProps
           body: JSON.stringify({
             message: queryToSend,
             sessionId: getSessionId(),
+            sucursalId: sucursalId || undefined,
             customerName: typeof window !== "undefined" ? localStorage.getItem("elremate_cust_name") : undefined,
             cartItems: cartSnapshot,
             history: conversationHistory,
@@ -490,7 +492,7 @@ export default function ChatWidget({ catalog = [], onOpenCart }: ChatWidgetProps
       }
       setLoading(false);
     },
-    [loading, items, messages, catalog, getSessionId, onOpenCart]
+    [loading, items, messages, catalog, sucursalId, getSessionId, onOpenCart]
   );
 
   // Agregar producto individual al carrito
