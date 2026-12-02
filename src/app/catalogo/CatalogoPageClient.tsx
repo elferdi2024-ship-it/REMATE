@@ -383,6 +383,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
 
   // Local state
   const [productos, setProductos] = useState<Producto[]>([]);
+  const [isManualCatalog, setIsManualCatalog] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
@@ -451,6 +452,12 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
     prefetchSucursalWhatsApp(sucursalId);
   }, [sucursalId]);
   const { config: tiendaConfig } = useTiendaConfig();
+  const soloEnvios = tiendaConfig.soloEnvios ?? true;
+  useEffect(() => {
+    if (soloEnvios && metodoEntrega !== 'envio') {
+      setMetodoEntrega('envio');
+    }
+  }, [soloEnvios, metodoEntrega]);
   const [isBranchModalOpen, setIsBranchModalOpen] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const promoScrollRef = useRef<HTMLDivElement>(null);
@@ -596,10 +603,11 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       try {
         setLoading(true);
         setLoadingError(null);
-        const { productos: loaded } = await loadBranchCatalog(currentId);
+        const { productos: loaded, isManualCatalog: manualFlag } = await loadBranchCatalog(currentId);
 
         if (!cancelled) {
           setProductos(loaded);
+          setIsManualCatalog(Boolean(manualFlag));
           setLoading(false);
         }
       } catch (err: unknown) {
@@ -1009,7 +1017,8 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       focusField("clientName");
       return;
     }
-    if (metodoEntrega === "envio" && direccion.trim().length < 4) {
+    const effectiveMetodo: MetodoEntrega = soloEnvios ? "envio" : metodoEntrega;
+    if (effectiveMetodo === "envio" && direccion.trim().length < 4) {
       toast.error("Falta la dirección de entrega");
       focusField("clientDir");
       return;
@@ -1027,7 +1036,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
     let deliveryNotas = clientNotes || "";
     const selectedSucursal = SUCURSALES.find((s) => s.id === sucursalId);
 
-    if (metodoEntrega === "retiro" && selectedSucursal) {
+    if (effectiveMetodo === "retiro" && selectedSucursal) {
       deliveryDireccion = `RETIRO EN LOCAL: ${selectedSucursal.nombre} — ${selectedSucursal.direccion} (Tel: ${selectedSucursal.telefono})`;
       const retiroLine = `🏪 RETIRO EN SUCURSAL: ${selectedSucursal.nombre} (${selectedSucursal.direccion})`;
       deliveryNotas = deliveryNotas ? `${retiroLine}\n${deliveryNotas}` : retiroLine;
@@ -1080,7 +1089,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       numeroVisible,
       deliveryDireccion,
       costoEnvio,
-      metodoEntrega,
+      effectiveMetodo,
       zonaEnvio
     );
 
@@ -1113,7 +1122,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
               id: orderId,
               publicCode: `CN-${numeroVisible}`,
               status: "PENDING",
-              deliveryType: metodoEntrega === "retiro" ? "PICKUP" : "DELIVERY",
+              deliveryType: effectiveMetodo === "retiro" ? "PICKUP" : "DELIVERY",
               customerName: nombre,
               customerPhone: tel || "",
               deliveryAddress: deliveryDireccion || undefined,
@@ -1139,7 +1148,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       mensaje,
       total: totalConEnvio,
       cantidadProductos: cartItems.length,
-      entregaLabel: metodoEntrega === "retiro" ? "🏪 Retiro en local" : "🚚 Envío a domicilio",
+      entregaLabel: effectiveMetodo === "retiro" ? "🏪 Retiro en local" : "🚚 Envío a domicilio",
       sucursalNombre: selectedSucursal?.nombre ?? "—",
       creadoEn: Date.now(),
       autoAbierto: true,
@@ -1164,7 +1173,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
     getSucursalWhatsApp(sucursalId, 2000)
       .then(lanzar)
       .finally(() => setIsProcessing(false));
-  }, [alias, telefono, direccion, metodoEntrega, zonaEnvio, costoEnvio, totalConEnvio, sucursalId, cartItems, clientNotes, user, saveLocalPedido, handleFinalizado, persistPedidoPendiente, toast]);
+  }, [alias, telefono, direccion, metodoEntrega, soloEnvios, zonaEnvio, costoEnvio, totalConEnvio, sucursalId, cartItems, clientNotes, user, saveLocalPedido, handleFinalizado, persistPedidoPendiente, toast]);
 
   const handlePedidoConfirmado = useCallback(() => {
     persistPedidoPendiente(null);
@@ -1591,6 +1600,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       <div className="page-wrapper pt-2.5 sm:pt-4">
         {/* Packs Exclusivos de la App (Canasta Canario, Pack Cumpleaños, Pack Fin de Semana) */}
         {!loading &&
+          productos.length > 0 &&
           !search.trim() &&
           (!activeCat || activeCat === "Todos") &&
           activeTab !== "favoritos" &&
@@ -1601,6 +1611,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
               onAdd={handleAddProduct}
               onQtyChange={handleQtyChange}
               onQuickView={(p) => setQuickViewProduct(p)}
+              allowFallback={!isManualCatalog}
             />
           )}
 
@@ -1635,18 +1646,32 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
                   <ProductoSkeleton key={i} />
                 ))}
               </div>
-            ) : filtrados.length === 0 ? (
+              ) : filtrados.length === 0 ? (
               <div className="w-full py-12 flex flex-col items-center">
                 <EmptyState
-                  icon="🔎"
-                  title="No encontramos resultados"
-                  description={`No hay productos que coincidan con "${search}". Intentá con otro término o limpiá los filtros.`}
-                  actionText="Limpiar Búsqueda"
+                  icon={productos.length === 0 ? "🏪" : "🔎"}
+                  title={productos.length === 0 ? "Catálogo sin productos activos" : "No encontramos resultados"}
+                  description={
+                    productos.length === 0
+                      ? "Esta sucursal todavía no tiene productos publicados en su listado. Podés elegir otra sucursal cercana."
+                      : search.trim()
+                      ? `No hay productos que coincidan con "${search}". Intentá con otro término o limpiá los filtros.`
+                      : "No hay productos que coincidan con los filtros o categoría seleccionados."
+                  }
+                  actionText={productos.length === 0 ? "Cambiar Sucursal" : "Limpiar Búsqueda"}
                   onAction={() => {
+                    if (productos.length === 0) {
+                      setIsBranchModalOpen(true);
+                      return;
+                    }
                     setSearchDebounced("");
                     const params = new URLSearchParams(window.location.search);
                     params.delete("categoria");
                     params.delete("search");
+                    params.delete("marcas");
+                    params.delete("minPrecio");
+                    params.delete("maxPrecio");
+                    params.delete("ofertas");
                     router.replace(`/catalogo?${params.toString()}`, { scroll: false });
                   }}
                   minHeight="30vh"
@@ -1920,6 +1945,7 @@ export default function CatalogoPageClient(_props: CatalogoPageClientProps) {
       {/* Chatbot Concierge El Remate Canelones */}
       <ChatWidget
         catalog={productos}
+        sucursalId={sucursalId}
         onOpenCart={() => setCartOpen(true)}
       />
     </div>

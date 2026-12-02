@@ -304,6 +304,7 @@ export default function CartPanel({
                 sucursalId={sucursalId}
                 onSucursalChange={onSucursalChange}
                 isTiendaCerrada={isTiendaCerrada}
+                soloEnvios={config.soloEnvios ?? true}
               />
             </>
           )}
@@ -330,7 +331,7 @@ export default function CartPanel({
             ) : (
               <>
                 <div className="flex flex-col justify-center min-w-0 leading-tight">
-                  {metodoEntrega === 'envio' && (
+                  {((config.soloEnvios ?? true) || metodoEntrega === 'envio') && (
                     <div className="text-[10px] text-slate-500 font-medium truncate">
                       Subtotal: ${baseSubtotal.toLocaleString('es-UY')}
                       {zonaEnvio === 'otras' || zonaEnvio === 'montevideo' ? (

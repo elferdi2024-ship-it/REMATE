@@ -22,6 +22,7 @@ export default function AdminDashboardPage() {
     pedidosAbiertos: true,
     bannerMensaje: "",
     minimoEnvioGratis: 2500,
+    soloEnvios: true,
   });
   const [configSaving, setConfigSaving] = useState(false);
 
@@ -57,10 +58,11 @@ export default function AdminDashboardPage() {
           setConfig({
             ...data,
             minimoEnvioGratis: !isNaN(raw) && raw >= 2500 ? raw : 2500,
+            soloEnvios: data.soloEnvios ?? true,
           });
         } else {
           // Inicializar si no existe
-          setConfig({ pedidosAbiertos: true, bannerMensaje: "", minimoEnvioGratis: 2500 });
+          setConfig({ pedidosAbiertos: true, bannerMensaje: "", minimoEnvioGratis: 2500, soloEnvios: true });
         }
       },
       (err) => {

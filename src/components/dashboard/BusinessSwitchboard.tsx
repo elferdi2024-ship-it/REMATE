@@ -8,6 +8,7 @@ export interface TiendaConfig {
   bannerMensaje: string;
   minimoEnvioGratis?: number;
   modoHalloween?: boolean;
+  soloEnvios?: boolean;
 }
 
 interface BusinessSwitchboardProps {
@@ -323,6 +324,58 @@ export default function BusinessSwitchboard({
             <span
               className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-300 ease-in-out ${
                 (config.modoHalloween ?? false) ? "translate-x-8" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Control 5: Modo Solo Envíos (desactiva Retiro en Local) */}
+        <div
+          className={`flex flex-col gap-4 rounded-2xl border p-5 transition-all duration-200 sm:flex-row sm:items-center sm:justify-between ${
+            (config.soloEnvios ?? true)
+              ? "border-amber-500/40 bg-amber-500/[0.04]"
+              : "border-emerald-500/30 bg-emerald-500/[0.03]"
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="flex items-center gap-2.5">
+              <h3 className="font-bold text-sm text-[var(--admin-text-hi)] flex items-center gap-1.5">
+                <span>🚚</span> Modo Solo Envíos (Sin Retiro en Comercio)
+              </h3>
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                  (config.soloEnvios ?? true)
+                    ? "bg-amber-500/15 text-amber-500"
+                    : "bg-emerald-500/15 text-emerald-500"
+                }`}
+              >
+                {(config.soloEnvios ?? true) ? "Solo Envíos" : "Envío + Retiro"}
+              </span>
+            </div>
+            <p className="max-w-md text-xs leading-relaxed text-[var(--admin-text-lo)]">
+              {(config.soloEnvios ?? true)
+                ? "Activo por diciembre: los clientes solo ven Envío a domicilio. Desactivalo para volver a habilitar el retiro en el comercio."
+                : "Retiro en local habilitado: los clientes pueden elegir entre envío a domicilio o retirar en sucursal."}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.soloEnvios ?? true}
+            disabled={configSaving}
+            onClick={() =>
+              onSaveConfig({ soloEnvios: !(config.soloEnvios ?? true) })
+            }
+            className={`relative inline-flex h-8 w-16 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-amber-500/40 ${
+              (config.soloEnvios ?? true)
+                ? "bg-amber-500"
+                : "bg-[var(--admin-input-bg)] border-[var(--admin-border)]"
+            } ${configSaving ? "opacity-50 cursor-not-allowed" : "active:scale-95"}`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-300 ease-in-out ${
+                (config.soloEnvios ?? true) ? "translate-x-8" : "translate-x-0"
               }`}
             />
           </button>

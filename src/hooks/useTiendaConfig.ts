@@ -10,6 +10,7 @@ export interface TiendaConfig {
   bannerMensaje: string;
   minimoEnvioGratis: number;
   modoHalloween?: boolean;
+  soloEnvios?: boolean;
 }
 
 export function useTiendaConfig() {
@@ -18,6 +19,7 @@ export function useTiendaConfig() {
     bannerMensaje: "",
     minimoEnvioGratis: 2500,
     modoHalloween: false,
+    soloEnvios: true,
   });
   const [loading, setLoading] = useState(true);
 
@@ -33,6 +35,7 @@ export function useTiendaConfig() {
             bannerMensaje: data.bannerMensaje ?? "",
             minimoEnvioGratis: !isNaN(rawMinimo) && rawMinimo >= 2500 ? rawMinimo : 2500,
             modoHalloween: false,
+            soloEnvios: data.soloEnvios ?? true,
           });
         }
         setLoading(false);

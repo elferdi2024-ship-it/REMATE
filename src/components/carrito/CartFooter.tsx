@@ -33,6 +33,7 @@ interface CartFooterProps {
   sucursalId: string | null;
   onSucursalChange: (id: string) => void;
   isTiendaCerrada?: boolean;
+  soloEnvios?: boolean;
 }
 
 export function WhatsAppIcon() {
@@ -70,8 +71,10 @@ export default function CartFooter({
   sucursalId,
   onSucursalChange,
   isTiendaCerrada = false,
+  soloEnvios = true,
 }: CartFooterProps) {
   const sub = subtotal ?? (total - costoEnvio);
+  const effectiveMetodo: MetodoEntrega = soloEnvios ? 'envio' : metodoEntrega;
 
   return (
     <div className="cart-checkout-form w-full flex flex-col gap-3 pb-2">
@@ -81,17 +84,18 @@ export default function CartFooter({
 
       {/* Selector de método de entrega + sucursal + zona de envío */}
       <DeliveryMethodSelector
-        metodo={metodoEntrega}
+        metodo={effectiveMetodo}
         onMetodoChange={onMetodoEntregaChange}
         sucursalId={sucursalId}
         onSucursalChange={onSucursalChange}
         zonaEnvio={zonaEnvio}
         onZonaEnvioChange={onZonaEnvioChange}
         subtotal={sub}
+        soloEnvios={soloEnvios}
       />
 
       {/* Banner informativo de método */}
-      {metodoEntrega === 'retiro' ? (
+      {effectiveMetodo === 'retiro' ? (
         <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 p-2.5 text-xs text-emerald-900 flex items-center gap-2">
           <span className="text-base shrink-0">🏪</span>
           <span>Retiro inmediato en el mostrador de la sucursal (sin costo de envío).</span>
@@ -139,7 +143,7 @@ export default function CartFooter({
       </div>
 
       {/* Campo dirección — solo para envío a domicilio */}
-      {metodoEntrega === 'envio' && onDireccionChange && (
+      {effectiveMetodo === 'envio' && onDireccionChange && (
         <div className="w-full">
           <label className="field-label text-xs font-bold text-slate-700 block mb-1" htmlFor="clientDir">
             📍 Dirección de entrega <span className="text-[#EF233C]">*</span>
